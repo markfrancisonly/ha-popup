@@ -93,8 +93,13 @@
         overlay.appendChild(box);
         if (dismissable) overlay.addEventListener('click', (ev) => { if (ev.target === overlay) close(); });
         // close_on_tap: any tap inside the card closes the popup after the
-        // tap's own action has fired (menus of one-shot buttons)
-        if (close_on_tap) body.addEventListener('click', () => setTimeout(() => close(id), 150));
+        // tap's own action has fired (menus of one-shot buttons). Card action
+        // handlers cancel touchend, so a touch tap sends "action" and no click.
+        if (close_on_tap) {
+            const closeSoon = () => setTimeout(() => close(id), 150);
+            body.addEventListener('click', closeSoon);
+            body.addEventListener('action', closeSoon);
+        }
         mount().appendChild(overlay);
         current = id;
         pump = setInterval(() => { const h = getHass(); if (h && overlay) el.hass = h; }, 1000);
