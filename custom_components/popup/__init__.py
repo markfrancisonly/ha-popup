@@ -85,9 +85,11 @@ async def _resolve_users(hass: HomeAssistant, wanted: list[str] | None) -> list[
     users = await hass.auth.async_get_users()
     ids = []
     for item in wanted:
-        # names are not unique: a name means every user who has it
-        name = item.casefold()
-        found = [u.id for u in users if u.id == item or (u.name or "").casefold() == name]
+        # an id first; names are not unique, so a name means every user who has it
+        key = item.casefold()
+        found = [u.id for u in users if u.id == key] or [
+            u.id for u in users if (u.name or "").casefold() == key
+        ]
         if not found:
             _LOGGER.warning("popup: no user %r", item)
         ids += found
