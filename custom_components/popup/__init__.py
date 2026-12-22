@@ -83,15 +83,14 @@ async def _resolve_users(hass: HomeAssistant, wanted: list[str] | None) -> list[
     if not wanted:
         return None
     users = await hass.auth.async_get_users()
-    by_key = {u.id: u.id for u in users}
-    by_key.update({(u.name or "").casefold(): u.id for u in users if u.name})
     ids = []
     for item in wanted:
-        uid = by_key.get(item) or by_key.get(item.casefold())
-        if uid:
-            ids.append(uid)
-        else:
+        # names are not unique: a name means every user who has it
+        name = item.casefold()
+        found = [u.id for u in users if u.id == item or (u.name or "").casefold() == name]
+        if not found:
             _LOGGER.warning("popup: no user %r", item)
+        ids += found
     return ids
 
 
@@ -107,10 +106,11 @@ def _users_in_areas(hass: HomeAssistant, users, wanted: list[str]) -> list[str]:
             _LOGGER.warning("popup: no area %r", item)
     if not area_ids:
         return []
+    devices = dr.async_get(hass)
     names = {
         (d.name_by_user or d.name or "").casefold()
-        for d in dr.async_get(hass).devices.values()
-        if d.area_id in area_ids
+        for area_id in area_ids
+        for d in dr.async_entries_for_area(devices, area_id)
     }
     names.discard("")
     return [u.id for u in users if u.name and u.name.casefold() in names]
@@ -251,3 +251,14 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass.services.async_remove(DOMAIN, SERVICE_CLOSE)
         hass.data.pop(DOMAIN, None)
     return unload_ok
+
+
+async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Take the frontend module out of the Lovelace resources."""
+    resources = getattr(hass.data.get("lovelace"), "resources", None)
+    if not isinstance(resources, ResourceStorageCollection):
+        return
+    await resources.async_get_info()
+    for item in list(resources.async_items()):
+        if item.get("url", "").split("?", 1)[0] == CARD_URL:
+            await resources.async_delete_item(item["id"])
