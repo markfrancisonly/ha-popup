@@ -46,7 +46,9 @@
         const cfg = await getHass().callWS({ type: 'lovelace/config', url_path: urlPath });
         const v = cfg.views?.find((x, i) => x.path === key || String(i) === key);
         if (!v) throw new Error(`view ${view} not found`);
-        const cards = [...(v.cards || []), ...(v.sections || []).flatMap((s) => s.cards || [])];
+        // A sections view shows only its sections, each under its own rules.
+        const cards = v.type !== 'sections' ? v.cards || [] : (v.sections || []).map(
+            ({ cards = [], visibility, disabled }) => ({ type: 'vertical-stack', cards, visibility, disabled }));
         return cards.length === 1 ? cards[0] : { type: 'vertical-stack', cards };
     }
 
@@ -137,9 +139,10 @@
     }
 
     // On window, after the page's own handlers: a dialog or menu open above the
-    // popup takes Escape first.
+    // popup takes Escape first. A native dialog closes only after this handler.
     window.addEventListener('keydown', (ev) => {
         if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+        if (ev.composedPath().some((node) => node.localName === 'dialog')) return;
         const top = [shown.toast, shown.popup].find((item) => item?.dismissable);
         if (top) { ev.preventDefault(); dismiss(top.root); }
     });
