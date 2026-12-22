@@ -22,7 +22,7 @@ open:
         text:
     message:
       name: Message
-      description: Text only, shown as a small banner at the bottom (a toast).
+      description: Text only, shown as a small banner at the bottom (a toast). An open popup with another id stays.
       selector:
         text:
     close_on_tap:

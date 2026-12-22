@@ -1,65 +1,91 @@
 // Popup overlay: renders a Lovelace card sent by the popup integration
 // (popup.open / popup.close) on top of whatever dashboard is showing.
 (function () {
+    if (window.haPopup) return;
     const Z = 2147483000;
-    let overlay = null, current = null, pump = null, timer = null;
+    const shown = { popup: null, toast: null };
+    let opening = null; // the popup whose view or card is still loading
     const getHass = () => document.querySelector('home-assistant')?.hass;
     // Mount inside Home Assistant's element tree: card tap actions (hass-action)
     // and more-info requests are handled by ancestors there, not by <body>.
     const mount = () => document.querySelector('home-assistant')?.shadowRoot?.querySelector('home-assistant-main')?.shadowRoot || document.body;
 
+    function remove(slot) {
+        const item = shown[slot];
+        if (!item) return;
+        shown[slot] = null;
+        clearInterval(item.pump);
+        clearTimeout(item.timer);
+        item.root.remove();
+    }
+
     function close(id) {
-        if (!overlay) return;
-        if (id && current && id !== current) return;
-        clearInterval(pump); pump = null;
-        clearTimeout(timer); timer = null;
-        overlay.remove(); overlay = null; current = null;
+        const matches = (item) => item && (!id || item.id === id);
+        if (matches(opening)) opening = null;
+        for (const slot in shown) if (matches(shown[slot])) remove(slot);
+    }
+
+    // Close this very element: does nothing once another popup has replaced it.
+    function dismiss(root) {
+        for (const slot in shown) if (shown[slot]?.root === root) remove(slot);
+    }
+
+    function show(slot, id, root, dismissable, timeout) {
+        close(id);
+        remove(slot);
+        const item = shown[slot] = { id, root, dismissable };
+        if (timeout) item.timer = setTimeout(() => dismiss(root), timeout * 1000);
+        mount().appendChild(root);
+        return item;
     }
 
     // "view": "/lovelace/keypad" -> that view's cards, resolved in the browser
     async function viewCard(view) {
-        const parts = String(view).replace(/^\/+/, '').split('/');
-        const urlPath = parts[0] === 'lovelace' ? null : parts[0];
-        const key = parts[1] ?? '0';
+        const [dashboard = 'lovelace', key = '0'] = String(view).split('/').filter(Boolean);
+        const urlPath = dashboard === 'lovelace' ? null : dashboard;
         const cfg = await getHass().callWS({ type: 'lovelace/config', url_path: urlPath });
-        const v = cfg.views.find((x, i) => x.path === key || String(i) === key);
-        if (!v) throw new Error(`popup: view ${view} not found`);
-        const cards = v.cards || [];
+        const v = cfg.views?.find((x, i) => x.path === key || String(i) === key);
+        if (!v) throw new Error(`view ${view} not found`);
+        const cards = [...(v.cards || []), ...(v.sections || []).flatMap((s) => s.cards || [])];
         return cards.length === 1 ? cards[0] : { type: 'vertical-stack', cards };
     }
 
-    // message-only popup: a small banner at the bottom (a toast)
+    // message-only popup: a small banner at the bottom (a toast), above any popup
     function toast(id, message, timeout, dismissable) {
-        close();
-        overlay = document.createElement('div');
-        overlay.id = 'ha-popup-toast';
-        overlay.style.cssText = `position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:${Z};` +
+        const root = document.createElement('div');
+        root.id = 'ha-popup-toast';
+        root.style.cssText = `position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:${Z + 1};` +
             'background:var(--card-background-color,#222);color:var(--primary-text-color,#fff);' +
             'padding:14px 22px;border-radius:10px;font-size:18px;box-shadow:0 6px 24px rgba(0,0,0,.5);max-width:90vw;';
-        overlay.textContent = message;
-        if (dismissable) overlay.addEventListener('click', () => close());
-        mount().appendChild(overlay);
-        current = id;
-        if (timeout) timer = setTimeout(() => close(id), timeout * 1000);
+        root.textContent = message;
+        if (dismissable) root.addEventListener('click', () => dismiss(root));
+        show('toast', id, root, dismissable, timeout);
     }
 
     async function open(data) {
         const { id, card, view, message, title, dismissable = true, timeout, close_on_tap = false, width } = data || {};
         if (!id) return;
         if (!(card || view)) { if (message) toast(id, message, timeout || 5, dismissable); return; }
-        close();
+        const request = opening = { id };
         let config = card;
-        try { if (!config) config = await viewCard(view); }
-        catch (e) { console.warn(e); return; }
-        // render through hui-card, as Home Assistant's own views do: it is the
-        // wrapper that performs a card's tap actions (hass-action)
-        await window.loadCardHelpers();
+        try {
+            if (!config) config = await viewCard(view);
+            // render through hui-card, as Home Assistant's own views do: it is the
+            // wrapper that performs a card's tap actions (hass-action)
+            await window.loadCardHelpers();
+        } catch (e) {
+            console.warn('popup:', e);
+            if (opening === request) opening = null;
+            return;
+        }
+        if (opening !== request) return; // closed or replaced while loading
+        opening = null;
         const el = document.createElement('hui-card');
         el.hass = getHass();
         el.config = config;
         el.load();
 
-        overlay = document.createElement('div');
+        const overlay = document.createElement('div');
         overlay.id = 'ha-popup-overlay';
         overlay.style.cssText =
             `position:fixed;inset:0;z-index:${Z};background:rgba(0,0,0,.6);` +
@@ -67,8 +93,9 @@
         const box = document.createElement('div');
         box.style.cssText =
             'background:var(--card-background-color,#111);color:var(--primary-text-color);' +
-            `border-radius:12px;max-width:${width || 'none'};max-height:96vh;width:100%;` +
+            'border-radius:12px;max-height:96vh;width:100%;' +
             'overflow:auto;box-shadow:0 8px 32px rgba(0,0,0,.6);';
+        if (width) box.style.maxWidth = width;
         if (title || dismissable) {
             const h = document.createElement('div');
             h.style.cssText = 'display:flex;align-items:center;padding:12px 8px 0 16px;min-height:24px;';
@@ -81,7 +108,7 @@
                 x.setAttribute('aria-label', 'Close');
                 x.innerHTML = '<svg viewBox="0 0 24 24" width="24" height="24"><path fill="currentColor" d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>';
                 x.style.cssText = 'flex:none;width:44px;height:44px;border:0;border-radius:50%;background:none;color:var(--secondary-text-color,#aaa);cursor:pointer;display:flex;align-items:center;justify-content:center;';
-                x.addEventListener('click', (ev) => { ev.stopPropagation(); close(); });
+                x.addEventListener('click', (ev) => { ev.stopPropagation(); dismiss(overlay); });
                 h.appendChild(x);
             }
             box.appendChild(h);
@@ -91,39 +118,55 @@
         body.appendChild(el);
         box.appendChild(body);
         overlay.appendChild(box);
-        if (dismissable) overlay.addEventListener('click', (ev) => { if (ev.target === overlay) close(); });
+        if (dismissable) {
+            // a drag that starts in the box and ends outside also clicks the overlay
+            let pressedOutside = false;
+            overlay.addEventListener('pointerdown', (ev) => { pressedOutside = ev.target === overlay; });
+            overlay.addEventListener('click', (ev) => { if (pressedOutside && ev.target === overlay) dismiss(overlay); });
+        }
         // close_on_tap: any tap inside the card closes the popup after the
         // tap's own action has fired (menus of one-shot buttons). Card action
         // handlers cancel touchend, so a touch tap sends "action" and no click.
         if (close_on_tap) {
-            const closeSoon = () => setTimeout(() => close(id), 150);
+            const closeSoon = () => setTimeout(() => dismiss(overlay), 150);
             body.addEventListener('click', closeSoon);
             body.addEventListener('action', closeSoon);
         }
-        mount().appendChild(overlay);
-        current = id;
-        pump = setInterval(() => { const h = getHass(); if (h && overlay) el.hass = h; }, 1000);
-        if (timeout) timer = setTimeout(() => close(id), timeout * 1000);
+        const item = show('popup', id, overlay, dismissable, timeout);
+        item.pump = setInterval(() => { const h = getHass(); if (h) el.hass = h; }, 250);
     }
 
-    document.addEventListener('keydown', (ev) => {
-        if (ev.key === 'Escape' && overlay) { ev.stopPropagation(); ev.preventDefault(); close(); }
-    }, true);
+    // On window, after the page's own handlers: a dialog or menu open above the
+    // popup takes Escape first.
+    window.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Escape' || ev.defaultPrevented) return;
+        const top = [shown.toast, shown.popup].find((item) => item?.dismissable);
+        if (top) { ev.preventDefault(); dismiss(top.root); }
+    });
 
-    async function subscribe() {
-        for (let i = 0; i < 240; i++) {
-            const conn = getHass()?.connection;
-            if (conn) {
-                conn.subscribeMessage((msg) => {
-                    if (msg?.event_type === 'popup_open') open(msg.data);
-                    else if (msg?.event_type === 'popup_close') close(msg.data?.id);
-                }, { type: 'popup/subscribe' }).catch((e) => console.warn('popup: subscribe failed', e));
-                return;
-            }
-            await new Promise((r) => setTimeout(r, 500));
-        }
+    function receive(msg) {
+        if (msg?.event_type === 'popup_open') open(msg.data);
+        else if (msg?.event_type === 'popup_close') close(msg.data?.id);
     }
-    subscribe();
+
+    // The connection's own resubscribe gives up when Home Assistant answers
+    // before this integration is set up, so subscribe here on every connect.
+    let retry = null;
+    function subscribe(conn, delay = 2) {
+        clearTimeout(retry);
+        conn.subscribeMessage(receive, { type: 'popup/subscribe' }, { resubscribe: false }).catch((e) => {
+            console.warn('popup: subscribe failed', e);
+            retry = setTimeout(() => { if (conn.connected) subscribe(conn, Math.min(delay * 2, 60)); }, delay * 1000);
+        });
+    }
+
+    async function connect() {
+        while (!getHass()?.connection) await new Promise((r) => setTimeout(r, 500));
+        const conn = getHass().connection;
+        conn.addEventListener('ready', () => subscribe(conn));
+        if (conn.connected) subscribe(conn);
+    }
+    connect();
     window.haPopup = { open, close };
 
     // LOCAL open from a dashboard tap action (this browser only):
@@ -133,6 +176,6 @@
         const cfg = ev.detail?.popup;
         if (!cfg) return;
         if (cfg === 'close' || cfg.action === 'close') close(cfg.id);
-        else open({ id: cfg.id || 'local', ...cfg });
+        else open({ ...cfg, id: cfg.id || 'local' });
     });
 })();
